@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Étiquettes e-ink</title>
+<style>
+:root{--encre:#17171a;--papier:#e9e8e3;--rouge:#b3202a;--trait:#bdbbb3;--doux:#55544f}
+*{box-sizing:border-box}
+body{margin:0;background:#f7f6f3;color:var(--encre);font:16px/1.45 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.5rem;line-height:1.2;margin:0 0 6px}
+p{margin:0 0 12px}
+.res{border-left:6px solid var(--rouge);padding:2px 0 2px 12px;margin:14px 0 22px}
+.res b{font-size:1.15rem;white-space:nowrap}
+.res span{display:block;color:var(--doux);font-size:.93rem}
+.cols{display:grid;gap:24px}
+@media(min-width:720px){.cols{grid-template-columns:1fr 1fr}.vue{order:2}}
+.cadre{background:#dddbd4;border-radius:6px;padding:16px;display:flex;justify-content:center;align-items:center}
+.cadre canvas{display:block;max-width:100%;height:auto;background:var(--papier);image-rendering:pixelated}
+.cadre.survol{outline:3px dashed var(--rouge)}
+label.ligne{display:block;margin:0 0 14px;font-weight:600}
+label.ligne select,label.ligne input{display:block;width:100%;margin-top:4px;font:inherit;font-weight:400}
+select{padding:10px;border:1px solid var(--trait);border-radius:6px;background:#fff;color:inherit}
+input[type=range]{accent-color:var(--rouge);height:28px}
+.bouton{display:block;width:100%;padding:13px;border:2px solid var(--encre);border-radius:6px;background:#fff;color:var(--encre);font:inherit;font-weight:600;text-align:center;cursor:pointer}
+.bouton.fort{background:var(--encre);color:#fff}
+.bouton:disabled{opacity:.45;cursor:default}
+.bouton:focus-visible,#fichier:focus-visible+.bouton,select:focus-visible,input:focus-visible{outline:3px solid var(--rouge);outline-offset:2px}
+#fichier{position:absolute;opacity:0;width:1px;height:1px}
+.lien{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;padding:12px 0;cursor:pointer}
+.lien:disabled{opacity:.45;cursor:default}
+.lien:focus-visible,summary:focus-visible{outline:3px solid var(--rouge)}
+details{margin-top:20px;color:var(--doux);font-size:.93rem}
+summary{padding:10px 0;cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;user-select:text;-webkit-user-select:text}
+#nom{color:var(--doux);font-size:.93rem;margin:8px 0 18px;overflow-wrap:anywhere}
+#etat{min-height:1.5em;margin:12px 0;font-weight:600}
+#etat.non{color:var(--rouge)}
+progress{width:100%;height:10px;accent-color:var(--rouge);margin-top:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Envoyer une image sur une étiquette</h1>
+<div class="res"><b>176 × 480 pixels</b> à la verticale, <b>480 × 176</b> à l'horizontale
+<span>Noir, blanc et rouge. Une image d'une autre taille ou en couleurs est adaptée ici, avant l'envoi.</span></div>
+<div class="cols">
+<div class="vue">
+<div class="cadre" id="cadre"><canvas id="vue" width="176" height="480" role="img" aria-label="Aperçu de l'image sur l'étiquette"></canvas></div>
+<progress id="barre" max="100" value="0" hidden aria-label="Avancement de l'affichage"></progress>
+<p id="etat" role="status"></p>
+<button class="bouton fort" id="envoyer" disabled>Afficher sur l'étiquette</button>
+<button class="lien" id="autre" type="button" hidden>Choisir une autre étiquette</button>
+</div>
+<div>
+<input type="file" id="fichier" accept="image/*"><label class="bouton" for="fichier">Choisir une image</label>
+<p id="nom"></p>
+<label class="ligne">Rendu
+<select id="rendu"><option value="net">Photo, nette</option><option value="fin">Photo, dégradés plus doux</option><option value="aplat">Dessin ou texte, couleurs unies</option></select></label>
+<label class="ligne">Sens
+<select id="sens"><option value="vh">Vertical, nappe en haut</option><option value="vb">Vertical, nappe en bas</option><option value="hd">Horizontal, nappe à droite</option><option value="hg">Horizontal, nappe à gauche</option></select></label>
+<label class="ligne">Cadrage
+<select id="cadrage"><option value="remplir">Remplir l'écran, bords coupés</option><option value="entier">Image entière, marges blanches</option><option value="etirer">Étirer</option></select></label>
+<label class="ligne">Luminosité<input type="range" id="lum" min="-60" max="60" value="0"></label>
+<label class="ligne">Contraste<input type="range" id="con" min="-50" max="80" value="10"></label>
+<label class="ligne">Quantité de rouge<input type="range" id="rge" min="0" max="250" value="130"></label>
+<button class="bouton" id="zero" type="button">Remettre les réglages de départ</button>
+<details><summary>Détails de la liaison (page 2)</summary><pre id="journal"></pre></details>
+</div>
+</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const L = 480, H = 176, COL = H / 8, PLAN = L * COL;
+let source = null, trame = null, occupe = false;
+let etiquette = null, ecriture = null, lecture = null;
+
+function dire(texte, erreur) {
+  $("etat").textContent = texte.charAt(0).toUpperCase() + texte.slice(1);
+  $("etat").className = erreur ? "non" : "";
+}
+
+function boutons() {
+  $("envoyer").textContent = etiquette ? "Afficher sur " + (etiquette.name || "l'étiquette") : "Choisir l'étiquette et afficher";
+  $("envoyer").disabled = occupe || !trame;
+  $("autre").hidden = !etiquette;
+  $("autre").disabled = occupe;
+}
+
+const depart = Date.now();
+function noter(texte) { $("journal").textContent += ((Date.now() - depart) / 1000).toFixed(1) + " s : " + texte + "\n"; }
+
+// Reduit par moities successives : plus net qu'une seule grande reduction.
+function reduire(img, l, h) {
+  let c = img, cl = img.width, ch = img.height;
+  while (cl > 2 * l && ch > 2 * h) {
+    const n = document.createElement("canvas");
+    n.width = cl >> 1; n.height = ch >> 1;
+    n.getContext("2d").drawImage(c, 0, 0, n.width, n.height);
+    c = n; cl = n.width; ch = n.height;
+  }
+  return c;
+}
+
+function dessiner() {
+  if (!source) return;
+  const sens = $("sens").value, vertical = sens[0] === "v";
+  const l = vertical ? H : L, h = vertical ? L : H;
+  const vue = $("vue");
+  vue.width = l; vue.height = h;
+  const ctx = vue.getContext("2d", {willReadFrequently: true});
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, l, h);
+  const cadrage = $("cadrage").value;
+  let dl = l, dh = h;
+  if (cadrage !== "etirer") {
+    const ex = l / source.width, ey = h / source.height;
+    const e = cadrage === "remplir" ? Math.max(ex, ey) : Math.min(ex, ey);
+    dl = source.width * e; dh = source.height * e;
+  }
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(reduire(source, dl, dh), (l - dl) / 2, (h - dh) / 2, dl, dh);
+  const image = ctx.getImageData(0, 0, l, h);
+  const couleurs = troisCouleurs(image.data, l, h, $("rendu").value);
+  trame = encoder(couleurs, l, h, sens);
+  const teintes = [[233, 232, 227], [23, 23, 26], [179, 32, 42]];
+  for (let i = 0; i < l * h; i++) {
+    const t = teintes[couleurs[i]];
+    image.data[4 * i] = t[0]; image.data[4 * i + 1] = t[1];
+    image.data[4 * i + 2] = t[2]; image.data[4 * i + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  boutons();
+}
+
+// Chaque point devient une part de blanc et une part de rouge, le reste est noir.
+// L'erreur est reportee sur les voisins. Renvoie 0 = blanc, 1 = noir, 2 = rouge.
+function troisCouleurs(d, l, h, rendu) {
+  const n = l * h, blanc = new Float32Array(n), rouge = new Float32Array(n), sortie = new Uint8Array(n);
+  const lum = +$("lum").value / 100, con = 1 + $("con").value / 100, force = $("rge").value / 100;
+  const borne = v => Math.min(1, Math.max(0, v));
+  const regle = v => borne((v / 255 - 0.5) * con + 0.5 + lum);
+  for (let i = 0; i < n; i++) {
+    const r = regle(d[4 * i]), v = regle(d[4 * i + 1]), b = regle(d[4 * i + 2]);
+    const exces = Math.max(0, r - Math.max(v, b));
+    const gris = 0.299 * r + 0.587 * v + 0.114 * b;
+    rouge[i] = borne(exces * force);
+    blanc[i] = Math.min(1 - rouge[i], borne(gris - 0.299 * exces));
+  }
+  const fin = [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]];
+  const net = [[1, 0, 1 / 8], [2, 0, 1 / 8], [-1, 1, 1 / 8], [0, 1, 1 / 8], [1, 1, 1 / 8], [0, 2, 1 / 8]];
+  const voisins = rendu === "fin" ? fin : rendu === "net" ? net : [];
+  for (let y = 0; y < h; y++) {
+    const pas = y % 2 ? -1 : 1;
+    for (let k = 0; k < l; k++) {
+      const x = pas > 0 ? k : l - 1 - k, i = y * l + x;
+      const w = blanc[i], r = rouge[i], n0 = 1 - w - r;
+      const c = r > w && r > n0 ? 2 : w >= n0 ? 0 : 1;
+      sortie[i] = c;
+      const ew = w - (c === 0 ? 1 : 0), er = r - (c === 2 ? 1 : 0);
+      for (const [dx, dy, p] of voisins) {
+        const nx = x + dx * pas, ny = y + dy;
+        if (nx < 0 || nx >= l || ny >= h) continue;
+        blanc[ny * l + nx] += ew * p;
+        rouge[ny * l + nx] += er * p;
+      }
+    }
+  }
+  return sortie;
+}
+
+// Deux plans de 480 colonnes de 22 octets : noir, puis rouge. 1 = encre.
+function encoder(couleurs, l, h, sens) {
+  const t = new Uint8Array(2 * PLAN);
+  for (let y = 0; y < h; y++) for (let x = 0; x < l; x++) {
+    const c = couleurs[y * l + x];
+    if (!c) continue;
+    let ex = x, ey = y;
+    if (sens === "hg") { ex = L - 1 - x; ey = H - 1 - y; }
+    if (sens === "vh") { ex = L - 1 - y; ey = x; }
+    if (sens === "vb") { ex = y; ey = H - 1 - x; }
+    const b = H - 1 - ey;
+    t[(c === 2 ? PLAN : 0) + ex * COL + (b >> 3)] |= 0x80 >> (b & 7);
+  }
+  return t;
+}
+
+function ouvrir(blob, nom, exemple) {
+  const url = URL.createObjectURL(blob), img = new Image();
+  img.onload = () => {
+    if (exemple && source) return;
+    source = document.createElement("canvas");
+    const e = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+    source.width = Math.max(1, Math.round(img.naturalWidth * e));
+    source.height = Math.max(1, Math.round(img.naturalHeight * e));
+    const ctx = source.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, source.width, source.height);
+    ctx.drawImage(img, 0, 0, source.width, source.height);
+    URL.revokeObjectURL(url);
+    $("nom").textContent = nom + " (" + img.naturalWidth + " × " + img.naturalHeight + " pixels)";
+    const vertical = img.naturalHeight >= img.naturalWidth;
+    if (vertical !== ($("sens").value[0] === "v")) $("sens").value = vertical ? "vh" : "hd";
+    if (!occupe) dire("");
+    dessiner();
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    if (!exemple) dire("Cette image ne s'ouvre pas dans ce navigateur. Essayez un fichier JPG ou PNG.", true);
+  };
+  img.src = url;
+}
+
+const pause = ms => new Promise(ok => setTimeout(ok, ms));
+
+// ---------- Liaison Bluetooth, voir firmware_iphone/protocole.h ----------
+
+const uuid = n => "6b0f000" + n + "-3d52-4c1e-9a7b-e4a5c0d17645";
+const MORCEAU = 17, MORCEAUX = Math.ceil(2 * PLAN / MORCEAU), FENETRE = 96;
+const PRET = 0, RECEPTION = 1, AFFICHAGE = 2, FINI = 3, ECHEC = 4;
+const PANNES = {1: "la configuration manque", 2: "l'écran ne répond pas", 3: "l'écran ne prend pas sa tension", 4: "l'affichage ne finit pas",
+  5: "l'écran ne s'éteint pas", 6: "l'écran ne dit pas quand il a fini", 20: "l'image est arrivée abîmée"};
+
+// Une operation Bluetooth qui ne repond jamais bloquerait toute la page.
+function limiter(promesse, ms, quoi) {
+  let m;
+  const precise = promesse.catch(e => { const n = new Error(quoi + " : " + e.message); n.name = e.name; throw n; });
+  return Promise.race([precise, new Promise((_, non) => { m = setTimeout(() => non(new Error(quoi + " : pas de réponse")), ms); })])
+    .finally(() => clearTimeout(m));
+}
+
+async function choisir() {
+  if (!navigator.bluetooth) {
+    const e = new Error(/iPhone|iPad|Macintosh.*Mobile/.test(navigator.userAgent)
+      ? "Ce navigateur ne sait pas parler en Bluetooth. Ouvrez cette page dans l'application Bluefy."
+      : "Ce navigateur ne sait pas parler en Bluetooth. Utilisez Bluefy sur iPhone, ou Chrome sur ordinateur et Android.");
+    e.clair = true;
+    throw e;
+  }
+  etiquette = await navigator.bluetooth.requestDevice({filters: [{namePrefix: "Tag-"}, {services: [uuid(0)]}], optionalServices: [uuid(0)]});
+  ecriture = lecture = null;
+  noter("choisie : " + etiquette.name);
+}
+
+const liee = () => etiquette && etiquette.gatt.connected && ecriture && lecture;
+
+async function lier() {
+  if (liee()) return;
+  let raison;
+  for (let essai = 1; essai <= 4; essai++) {
+    try {
+      const g = await limiter(etiquette.gatt.connect(), 15000, "connexion");
+      noter("connectée");
+      const s = await limiter(g.getPrimaryService(uuid(0)), 15000, "recherche du service");
+      ecriture = await limiter(s.getCharacteristic(uuid(1)), 10000, "recherche de l'écriture");
+      lecture = await limiter(s.getCharacteristic(uuid(2)), 10000, "recherche de la lecture");
+      noter("services trouvés");
+      return;
+    } catch (e) {
+      raison = e;
+      noter("connexion, essai " + essai + " : " + e.name + ", " + e.message);
+      couper();
+      await pause(1500 + 1000 * essai);   // Windows met un moment a fermer l'ancienne connexion
+    }
+  }
+  throw raison;
+}
+
+function couper() {
+  ecriture = lecture = null;
+  try { etiquette.gatt.disconnect(); } catch (e) {}
+}
+
+function ecrire(octets, confirmee) {
+  const v = Uint8Array.from(octets);
+  const p = !confirmee && ecriture.writeValueWithoutResponse ? ecriture.writeValueWithoutResponse(v)
+    : ecriture.writeValueWithResponse ? ecriture.writeValueWithResponse(v) : ecriture.writeValue(v);
+  return limiter(p, 10000, "écriture");
+}
+
+async function lire() {
+  const v = await limiter(lecture.readValue(), 10000, "lecture");
+  if (v.byteLength !== 7 + FENETRE / 8) throw new Error("réponse de " + v.byteLength + " octets");
+  const o = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  return {version: o[0], etat: o[1], erreur: o[2], session: o[3], recus: o[4] | o[5] << 8, fenetre: o[6], presents: o.slice(7)};
+}
+
+function crc32(t) {
+  let c = -1;
+  for (const o of t) { c ^= o; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (0xEDB88320 & -(c & 1)); }
+  return ~c >>> 0;
+}
+
+function donnees(image, i) {
+  const m = new Uint8Array(3 + MORCEAU);
+  m.set([0xE2, i & 255, i >> 8]);
+  m.set(image.subarray(i * MORCEAU, (i + 1) * MORCEAU), 3);
+  return m;
+}
+
+// Envoie ce qui manque, par fenetres de 96 morceaux. L'etiquette dit apres chaque passage ce
+// qu'elle a recu : un message perdu en route est simplement renvoye.
+async function transmettre(image, session) {
+  const c = crc32(image);
+  await ecrire([0xE1, session, c & 255, c >> 8 & 255, c >> 16 & 255, c >>> 24], true);
+  let r, renvoyes = 0;
+  for (let tour = 0; tour < 12; tour++) {
+    for (let f = 0; f * FENETRE < MORCEAUX; f++) {
+      await ecrire([0xE6, f], true);
+      for (let passage = 0; passage < 30; passage++) {
+        r = await lire();
+        if (r.session !== session) throw new Error("l'étiquette a oublié l'image en cours");
+        if (r.etat !== RECEPTION) { noter(renvoyes + " morceaux renvoyés, série de " + serie); return r; }
+        if (r.fenetre !== f) break;
+        const manque = [];
+        for (let k = 0; k < FENETRE && f * FENETRE + k < MORCEAUX; k++) if (!(r.presents[k >> 3] >> (k & 7) & 1)) manque.push(f * FENETRE + k);
+        $("barre").value = 60 * r.recus / MORCEAUX;
+        dire("envoi de l'image, " + Math.floor(100 * r.recus / MORCEAUX) + " %");
+        if (!manque.length) break;
+        if (passage) {
+          renvoyes += manque.length;
+          if (manque.length > 6 && serie > 1) serie = serie >> 1;   // le telephone perd des messages : moins a la fois
+        }
+        for (let k = 0; k < manque.length; k++) await ecrire(donnees(image, manque[k]), k % serie === serie - 1);
+      }
+    }
+    await pause(300);
+  }
+  throw new Error("l'image n'arrive pas en entier");
+}
+let serie = 16;                           // messages sans confirmation entre deux messages confirmes
+
+async function envoyerImage(image) {
+  const debut = Date.now();
+  let session = 0, r = null, raison;
+  for (let essai = 1; essai <= 5; essai++) {
+    try {
+      dire(essai === 1 ? "connexion à l'étiquette…" : "la liaison a coupé, reprise…");
+      await lier();
+      r = await lire();
+      if (!session) {
+        noter("firmware " + r.version + ", état " + r.etat);
+        if (r.etat === AFFICHAGE) { const e = new Error("L'étiquette affiche déjà une image. Réessayez dans 30 secondes."); e.clair = true; throw e; }
+        session = (r.session + Math.floor(Math.random() * 254)) % 255 + 1;
+      }
+      if (r.session !== session || r.etat === RECEPTION) r = await transmettre(image, session);
+      break;
+    } catch (e) {
+      if (e.clair) throw e;
+      raison = e; r = null;
+      noter("envoi, essai " + essai + " : " + e.name + ", " + e.message);
+      if (!session && e.name === "NotSupportedError") {
+        const n = new Error("L'étiquette refuse la lecture. Installez la version « iPhone 2 » du firmware avec les fils, puis réessayez.");
+        n.clair = true;
+        throw n;
+      }
+      couper();
+      await pause(2500);
+    }
+  }
+  if (!r) throw raison;
+  noter("image reçue en " + ((Date.now() - debut) / 1000).toFixed(1) + " s");
+  const affichage = Date.now();
+  while (Date.now() - affichage < 70000) {
+    if (r.session === session && r.etat === FINI) { $("barre").value = 100; return "Image affichée."; }
+    if (r.session === session && r.etat === ECHEC) { const e = new Error("L'image est arrivée, mais " + (PANNES[r.erreur] || "erreur " + r.erreur) + "."); e.clair = true; throw e; }
+    if (r.session !== session) break;
+    $("barre").value = Math.min(98, 60 + (Date.now() - affichage) / 700);
+    dire("image reçue, l'écran se met à jour. Il clignote environ 25 secondes…");
+    await pause(1500);
+    try { await lier(); r = await lire(); }
+    catch (e) { noter("suivi : " + e.message); break; }
+  }
+  return "Image reçue par l'étiquette. Regardez son écran, la fin de l'affichage n'a pas été confirmée.";
+}
+
+$("envoyer").onclick = async () => {
+  const image = trame.slice();
+  try {
+    if (!etiquette) await choisir();      // tout de suite : le navigateur exige un vrai appui
+  } catch (e) {
+    noter("choix : " + e.name + ", " + e.message);
+    return dire(e.clair ? e.message : e.name === "NotFoundError" ? "Aucune étiquette choisie." : "Le Bluetooth ne répond pas. Vérifiez qu'il est allumé et permis pour ce navigateur. (" + e.message + ")", true);
+  }
+  occupe = true; boutons();
+  $("barre").value = 0; $("barre").hidden = false;
+  try { dire(await envoyerImage(image)); }
+  catch (e) { dire(e.clair ? e.message : "L'envoi a échoué. Rapprochez-vous de l'étiquette, puis réessayez. (" + e.message + ")", true); }
+  couper();                               // connexion fermee : l'etiquette peut dormir
+  $("barre").hidden = true;
+  occupe = false; boutons();
+};
+$("autre").onclick = async () => {
+  try { await choisir(); dire(""); } catch (e) { noter("choix : " + e.message); }
+  boutons();
+};
+$("fichier").onchange = e => { const f = e.target.files[0]; if (f) ouvrir(f, f.name); e.target.value = ""; };
+for (const id of ["rendu", "sens", "cadrage", "lum", "con", "rge"]) $(id).oninput = dessiner;
+$("zero").onclick = () => {
+  $("lum").value = 0; $("con").value = 10; $("rge").value = 130;
+  $("rendu").value = "net"; $("cadrage").value = "remplir";
+  dessiner();
+};
+const cadre = $("cadre");
+document.ondragover = e => { e.preventDefault(); cadre.classList.add("survol"); };
+document.ondragleave = () => cadre.classList.remove("survol");
+document.ondrop = e => {
+  e.preventDefault(); cadre.classList.remove("survol");
+  const f = e.dataTransfer.files[0]; if (f) ouvrir(f, f.name);
+};
+// Image d'essai dessinee ici
+(() => {
+  const c = document.createElement("canvas");
+  c.width = 480; c.height = 176;
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff"; x.fillRect(0, 0, 480, 176);
+  x.fillStyle = "#000"; x.fillRect(0, 0, 480, 40);
+  x.fillStyle = "#e00000"; x.fillRect(0, 136, 480, 40);
+  x.fillStyle = "#000"; x.font = "bold 74px system-ui, sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+  x.fillText("BONJOUR", 240, 90, 450);
+  $("rendu").value = "aplat";
+  c.toBlob(b => ouvrir(b, "Image d'essai", true));
+  noter(navigator.userAgent);
+  noter("Bluetooth de la page : " + (navigator.bluetooth ? "oui" : "NON"));
+  boutons();
+})();
+</script>
+</body>
+</html>
